@@ -43,7 +43,10 @@ struct ReviewView: View {
 
     private var findingsPane: some View {
         VStack(spacing: 0) {
-            paneHeader("Datos detectados")
+            paneHeader(
+                "Datos detectados",
+                subtitle: "Cambia una etiqueta para usarla en todos los documentos."
+            )
 
             if viewModel.candidates.isEmpty {
                 ContentUnavailableView(
@@ -73,11 +76,14 @@ struct ReviewView: View {
                     }
 
                     TableColumn("Etiqueta") { $candidate in
-                        Text(viewModel.tagsByID[candidate.id] ?? viewModel.tag(for: candidate))
-                            .font(.body.monospaced())
-                            .foregroundStyle(candidate.isSelected ? Color.primary : Color.secondary)
+                        PlaceholderTagEditor(
+                            text: viewModel.placeholderBinding(for: candidate),
+                            isCustom: viewModel.hasCustomPlaceholder(for: candidate),
+                            isSelected: candidate.isSelected,
+                            onReset: { viewModel.clearCustomPlaceholder(for: candidate) }
+                        )
                     }
-                    .width(min: 120, ideal: 150, max: 190)
+                    .width(min: 140, ideal: 180, max: 240)
                 }
                 .tableStyle(.inset)
                 .onChange(of: viewModel.focusedCandidateID) { _, _ in
@@ -88,16 +94,24 @@ struct ReviewView: View {
         .frame(minHeight: 180)
     }
 
-    private func paneHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(.bar)
-            .overlay(alignment: .bottom) {
-                Divider()
+    private func paneHeader(_ title: String, subtitle: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
     }
 
     private var statusBar: some View {

@@ -32,6 +32,7 @@ final class AppViewModel: ObservableObject {
     @Published var inFlightID: UUID?
     @Published var inFlightFileName = ""
     @Published var duplicatePrompt: DuplicateScanPrompt?
+    @Published var placeholderRules: [CustomPlaceholderRule] = []
 
     var selectedCount: Int {
         candidates.filter(\.isSelected).count
@@ -95,8 +96,10 @@ final class AppViewModel: ObservableObject {
 
     private let extractionService = PIIExtractionService()
     private let cacheStore = DocumentCacheStore.shared
+    private let placeholderStore = CustomPlaceholderStore.shared
     private var processingTask: Task<Void, Never>?
     private var persistTask: Task<Void, Never>?
+    private var placeholderPersistTask: Task<Void, Never>?
     private var persistSuppressed = false
     private var currentFileHash = ""
     private var redactionIndex = RedactionIndex()
@@ -105,7 +108,7 @@ final class AppViewModel: ObservableObject {
         ScanNotificationService.shared.onOpenDocument = { [weak self] id in
             self?.selectCachedDocument(id: id)
         }
-        Task { await loadCachedDocuments() }
+        Task { await loadPersistedState() }
     }
 
     func presentOpenPanel() {
@@ -354,6 +357,50 @@ final class AppViewModel: ObservableObject {
         tagsByID[candidate.id] ?? "[\(candidate.type.tagLabel) -]"
     }
 
+    func hasCustomPlaceholder(for candidate: RedactionCandidate) -> Bool {
+        placeholderLookup[TextSpanLocator.normalized(candidate.originalText)] != nil
+    }
+
+    func placeholderBinding(for candidate: RedactionCandidate) -> Binding<String> {
+        Binding(
+            get: { self.tagsByID[candidate.id] ?? self.tag(for: candidate) },
+            set: { self.setCustomPlaceholder(for: candidate, proposed: $0) }
+        )
+    }
+
+    func setCustomPlaceholder(for candidate: RedactionCandidate, proposed: String) {
+        let trimmed = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = TextSpanLocator.normalized(candidate.originalText)
+        guard !key.isEmpty else { return }
+
+        let defaultTag = defaultNumberedTag(for: candidate)
+        if trimmed.isEmpty || trimmed == defaultTag {
+            clearCustomPlaceholder(for: candidate)
+            return
+        }
+
+        if let index = placeholderRules.firstIndex(where: { $0.normalizedKey == key }) {
+            guard placeholderRules[index].placeholder != trimmed else { return }
+            placeholderRules[index].placeholder = trimmed
+            placeholderRules[index].originalText = candidate.originalText
+        } else {
+            placeholderRules.append(
+                CustomPlaceholderRule(originalText: candidate.originalText, placeholder: trimmed)
+            )
+        }
+        refreshRedactionOutput()
+        schedulePlaceholderPersist()
+    }
+
+    func clearCustomPlaceholder(for candidate: RedactionCandidate) {
+        let key = TextSpanLocator.normalized(candidate.originalText)
+        let count = placeholderRules.count
+        placeholderRules.removeAll { $0.normalizedKey == key }
+        guard placeholderRules.count != count else { return }
+        refreshRedactionOutput()
+        schedulePlaceholderPersist()
+    }
+
     func copyToClipboard() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(redactedPreview, forType: .string)
@@ -378,10 +425,26 @@ final class AppViewModel: ObservableObject {
         processingStatus = status
     }
 
+    private var placeholderLookup: [String: String] {
+        var map: [String: String] = [:]
+        for rule in placeholderRules {
+            map[rule.normalizedKey] = rule.placeholder
+        }
+        return map
+    }
+
+    private func defaultNumberedTag(for candidate: RedactionCandidate) -> String {
+        let key = TextSpanLocator.normalized(candidate.originalText)
+        var without = placeholderLookup
+        without.removeValue(forKey: key)
+        let tags = RedactionEngine.numberedTags(for: candidates, customPlaceholders: without)
+        return tags[candidate.id] ?? "[\(candidate.type.tagLabel) -]"
+    }
+
     private func refreshRedactionOutput() {
         let token = "\(selectedDocumentID?.uuidString ?? sourceFileName)|\((originalText as NSString).length)"
         redactionIndex.synchronize(token: token, text: originalText, candidates: candidates)
-        tagsByID = RedactionEngine.numberedTags(for: candidates)
+        tagsByID = RedactionEngine.numberedTags(for: candidates, customPlaceholders: placeholderLookup)
         redactedPreview = redactionIndex.apply(
             text: originalText,
             tags: tagsByID,
@@ -389,8 +452,22 @@ final class AppViewModel: ObservableObject {
         )
     }
 
-    private func loadCachedDocuments() async {
+    private func loadPersistedState() async {
+        placeholderRules = await placeholderStore.load()
         cachedDocuments = await cacheStore.loadSummaries()
+        if state == .reviewing || state == .completed {
+            refreshRedactionOutput()
+        }
+    }
+
+    private func schedulePlaceholderPersist() {
+        placeholderPersistTask?.cancel()
+        placeholderPersistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let rules = self.placeholderRules
+            try? await self.placeholderStore.save(rules)
+        }
     }
 
     private func schedulePersist() {
@@ -535,6 +612,9 @@ extension AppViewModel {
             viewModel.inFlightID = summary.id
             viewModel.inFlightFileName = summary.fileName
         }
+        viewModel.placeholderRules = [
+            CustomPlaceholderRule(originalText: "Juan Carlos Hernández López", placeholder: "JCHL")
+        ]
         viewModel.persistSuppressed = false
         viewModel.refreshRedactionOutput()
         return viewModel

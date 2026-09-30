@@ -2,12 +2,21 @@ import Foundation
 
 enum RedactionEngine {
     /// Tags numbered in document order among currently selected items of each type.
+    /// Custom placeholders replace the numbered tag and do not consume a number.
     /// Deselected rows use a dash and are skipped in the count.
-    static func numberedTags(for candidates: [RedactionCandidate]) -> [UUID: String] {
+    static func numberedTags(
+        for candidates: [RedactionCandidate],
+        customPlaceholders: [String: String] = [:]
+    ) -> [UUID: String] {
         var counters: [PIIType: Int] = [:]
         var tags: [UUID: String] = [:]
 
         for candidate in candidates {
+            if let custom = customPlaceholders[TextSpanLocator.normalized(candidate.originalText)],
+               !custom.isEmpty {
+                tags[candidate.id] = custom
+                continue
+            }
             if candidate.isSelected {
                 let next = (counters[candidate.type] ?? 0) + 1
                 counters[candidate.type] = next
