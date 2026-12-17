@@ -40,6 +40,45 @@ final class PIIExtractionService: Sendable {
         return candidates
     }
 
+    /// Runs the same analysis on the file name, so data that appears only in the
+    /// title (an RFC, a phone number, a name…) becomes a finding too. Findings
+    /// already covered by the body's are dropped; the rest go after them, so the
+    /// body's numbering does not change.
+    func extractFromFileName(
+        _ fileName: String,
+        existing: [RedactionCandidate]
+    ) async throws -> [RedactionCandidate] {
+        let title = Self.analyzableTitle(from: fileName)
+        guard title.count >= 2 else { return [] }
+        let found = try await extract(from: title) { _, _ in }
+
+        let covering = existing.map { candidate -> RedactionCandidate in
+            var copy = candidate
+            copy.isSelected = true
+            return copy
+        }
+        let marks = Dictionary(uniqueKeysWithValues: covering.map { ($0.id, " ") })
+        var accepted: [RedactionCandidate] = []
+        for candidate in found {
+            let remainder = RedactionEngine.redactTitle(
+                candidate.originalText,
+                candidates: covering + accepted,
+                tags: marks.merging(accepted.map { ($0.id, " ") }) { $1 }
+            )
+            // Already tagged in full by an existing finding.
+            if !remainder.contains(where: { $0.isLetter || $0.isNumber }) { continue }
+            accepted.append(candidate)
+        }
+        return accepted
+    }
+
+    /// "Contrato_Juan_Perez.pdf" → "Contrato Juan Perez".
+    static func analyzableTitle(from fileName: String) -> String {
+        (fileName as NSString).deletingPathExtension
+            .replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func merge(regex: [ExtractedMatch], nlp: [ExtractedMatch]) -> [ExtractedMatch] {
         var accepted = regex
         for match in nlp {

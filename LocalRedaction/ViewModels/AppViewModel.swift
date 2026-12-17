@@ -314,9 +314,14 @@ final class AppViewModel: ObservableObject {
             try Task.checkCancellation()
             guard inFlightID == jobID else { return }
 
-            let extracted = try await extractionService.extract(from: text) { progress, status in
+            var extracted = try await extractionService.extract(from: text) { progress, status in
                 await self.applyProgress(progress, status: status, jobID: jobID)
             }
+            try Task.checkCancellation()
+            guard inFlightID == jobID else { return }
+
+            applyProgress(1.0, status: "Revisando el nombre del archivo…", jobID: jobID)
+            extracted += try await extractionService.extractFromFileName(fileName, existing: extracted)
             try Task.checkCancellation()
             guard inFlightID == jobID else { return }
 
