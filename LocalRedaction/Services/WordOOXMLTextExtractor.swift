@@ -114,7 +114,7 @@ private enum WordXMLTextParser {
 
         private func localName(_ qualified: String) -> String {
             if let idx = qualified.lastIndex(of: ":") {
-                return String(qualified[qualified.index(after: idx)])
+                return String(qualified[qualified.index(after: idx)...])
             }
             return qualified
         }

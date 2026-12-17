@@ -90,8 +90,13 @@ final class AppViewModel: ObservableObject {
         case .upload: "Redacción Local"
         case .processing: "Analizando"
         case .reviewing, .completed:
-            sourceFileName.isEmpty ? "Revisión" : sourceFileName
+            sourceFileName.isEmpty ? "Revisión" : redactedSourceFileName
         }
+    }
+
+    /// The open document's file name with its selected findings swapped for tags.
+    var redactedSourceFileName: String {
+        RedactionEngine.redactTitle(sourceFileName, candidates: candidates, tags: tagsByID)
     }
 
     var canOpenDocument: Bool {
@@ -574,13 +579,21 @@ final class AppViewModel: ObservableObject {
         var sections: [String] = []
         for document in documents {
             let text: String
+            let title: String
             if document.id == selectedDocumentID, state == .reviewing || state == .completed {
                 text = redactedPreview
+                title = redactedSourceFileName
             } else {
                 guard let record = await cacheStore.loadRecord(id: document.id) else { continue }
-                text = Self.redactedText(for: record, customPlaceholders: lookup, nameStyle: style)
+                let tags = RedactionEngine.numberedTags(
+                    for: record.candidates,
+                    customPlaceholders: lookup,
+                    nameStyle: style
+                )
+                text = Self.redactedText(for: record, tags: tags)
+                title = RedactionEngine.redactTitle(document.fileName, candidates: record.candidates, tags: tags)
             }
-            sections.append("# \(document.fileName)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+            sections.append("# \(title)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         guard !sections.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -588,18 +601,9 @@ final class AppViewModel: ObservableObject {
         didCopySelection = true
     }
 
-    private static func redactedText(
-        for record: CachedDocumentRecord,
-        customPlaceholders: [String: String],
-        nameStyle: NameTagStyle
-    ) -> String {
+    private static func redactedText(for record: CachedDocumentRecord, tags: [UUID: String]) -> String {
         var index = RedactionIndex()
         index.synchronize(token: record.summary.id.uuidString, text: record.originalText, candidates: record.candidates)
-        let tags = RedactionEngine.numberedTags(
-            for: record.candidates,
-            customPlaceholders: customPlaceholders,
-            nameStyle: nameStyle
-        )
         return index.apply(
             text: record.originalText,
             tags: tags,

@@ -59,6 +59,75 @@ enum RedactionEngine {
         )
     }
 
+    /// Redacts a document title (usually a file name) with the same tags as its
+    /// body. File names spell things loosely, so matching here is looser than in
+    /// the text: case and accents are ignored ("PEREZ" matches "Pérez"), spaces in
+    /// a finding also match `_`, `-` or `.` ("Juan_Perez"), and each surname or
+    /// given name of a selected name is also redacted on its own ("Contrato Perez").
+    static func redactTitle(
+        _ title: String,
+        candidates: [RedactionCandidate],
+        tags: [UUID: String]
+    ) -> String {
+        let characters = Array(title.precomposedStringWithCanonicalMapping)
+        guard !characters.isEmpty else { return title }
+        // Fold each character on its own so folded and original stay aligned.
+        let folded = characters.map { character -> Character in
+            let base = String(character).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            return base.count == 1 ? Character(base) : character
+        }
+        let foldedText = String(folded)
+
+        var needles: [(text: String, tag: String)] = []
+        for candidate in candidates where candidate.isSelected {
+            guard let tag = tags[candidate.id] else { continue }
+            needles.append((candidate.originalText, tag))
+            if candidate.type == .name {
+                for part in candidate.originalText.split(whereSeparator: { !$0.isLetter }) where part.count >= 3 {
+                    if !titleNameParticles.contains(part.lowercased()) {
+                        needles.append((String(part), tag))
+                    }
+                }
+            }
+        }
+        // Whole findings first, so "Juan Pérez" wins over its parts.
+        needles.sort { $0.text.count > $1.text.count }
+
+        var claimed = [Bool](repeating: false, count: characters.count)
+        var replacements: [(start: Int, end: Int, tag: String)] = []
+        for needle in needles {
+            let tokens = needle.text
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .split { $0.isWhitespace }
+                .map { NSRegularExpression.escapedPattern(for: String($0)) }
+            guard !tokens.isEmpty else { continue }
+            let pattern = #"(?<![\p{L}\p{N}])"# + tokens.joined(separator: #"[\s_.\-]+"#) + #"(?![\p{L}\p{N}])"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in regex.matches(in: foldedText, range: NSRange(foldedText.startIndex..., in: foldedText)) {
+                guard let range = Range(match.range, in: foldedText) else { continue }
+                let start = foldedText.distance(from: foldedText.startIndex, to: range.lowerBound)
+                let end = foldedText.distance(from: foldedText.startIndex, to: range.upperBound)
+                guard start < end, !claimed[start..<end].contains(true) else { continue }
+                claimed.replaceSubrange(start..<end, with: repeatElement(true, count: end - start))
+                replacements.append((start, end, needle.tag))
+            }
+        }
+        guard !replacements.isEmpty else { return title }
+
+        replacements.sort { $0.start < $1.start }
+        var output = ""
+        var cursor = 0
+        for replacement in replacements {
+            output += String(characters[cursor..<replacement.start])
+            output += replacement.tag
+            cursor = replacement.end
+        }
+        output += String(characters[cursor...])
+        return output
+    }
+
+    private static let titleNameParticles: Set<String> = ["del", "las", "los", "san", "santa", "van", "von"]
+
     fileprivate static func streetNumberCore(from address: String) -> String? {
         let normalized = TextSpanLocator.normalized(address)
         let pattern = #"(?i)(?:Calle|Avenida|Av\.|Boulevard|Blvd\.|Paseo|Calzada|Privada)\s+.+?\s+\d+[A-Za-z\-]?"#
