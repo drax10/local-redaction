@@ -30,6 +30,22 @@ enum PIIType: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
         }
     }
 
+    /// Plural label for category toggles, e.g. "Nombres", "Empresas".
+    var pluralName: String {
+        switch self {
+        case .rfc: "RFC"
+        case .curp: "CURP"
+        case .clabe: "CLABE"
+        case .cedula: "Cédulas"
+        case .phone: "Teléfonos"
+        case .email: "Correos"
+        case .name: "Nombres"
+        case .organization: "Empresas"
+        case .address: "Domicilios"
+        case .identifier: "Identificadores"
+        }
+    }
+
     /// Label used inside replacement tags, e.g. `[NOMBRE 1]`, `[RFC 1]`.
     var tagLabel: String {
         switch self {

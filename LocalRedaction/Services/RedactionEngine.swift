@@ -4,17 +4,34 @@ enum RedactionEngine {
     /// Tags numbered in document order among currently selected items of each type.
     /// Custom placeholders replace the numbered tag and do not consume a number.
     /// Deselected rows use a dash and are skipped in the count.
+    /// With an initials `nameStyle`, selected names become their initials
+    /// ("JCHL"); two different names with the same initials get "JCHL 2".
     static func numberedTags(
         for candidates: [RedactionCandidate],
-        customPlaceholders: [String: String] = [:]
+        customPlaceholders: [String: String] = [:],
+        nameStyle: NameTagStyle = .numbered
     ) -> [UUID: String] {
         var counters: [PIIType: Int] = [:]
         var tags: [UUID: String] = [:]
+        var initialsOwners: [String: [String]] = [:]
 
         for candidate in candidates {
-            if let custom = customPlaceholders[TextSpanLocator.normalized(candidate.originalText)],
-               !custom.isEmpty {
+            let key = TextSpanLocator.normalized(candidate.originalText)
+            if let custom = customPlaceholders[key], !custom.isEmpty {
                 tags[candidate.id] = custom
+                continue
+            }
+            if candidate.isSelected,
+               candidate.type == .name,
+               nameStyle.usesInitials,
+               let initials = nameStyle.initials(for: candidate.originalText) {
+                var owners = initialsOwners[initials, default: []]
+                if !owners.contains(key) {
+                    owners.append(key)
+                    initialsOwners[initials] = owners
+                }
+                let position = (owners.firstIndex(of: key) ?? 0) + 1
+                tags[candidate.id] = position == 1 ? initials : "\(initials) \(position)"
                 continue
             }
             if candidate.isSelected {

@@ -29,14 +29,15 @@ Building from source on the same Mac (below) also avoids the warning, because Ga
 
 ## Use
 
-1. Drop in a PDF, Word (`.doc` / `.docx`), or `.txt` file. Scanned PDFs are read with on-device OCR; nothing is uploaded.
-2. Review the findings table. Click a row to jump to it in the document.
-3. Change types or uncheck anything that should stay visible.
-4. Copy the tagged text and paste it into another AI. The same person stays `[NOMBRE 1]` throughout, so you can still ask about that party without sending the real name.
+1. Drop in a PDF, Word (`.doc` / `.docx`), photo or scan (JPG, PNG, HEIC, TIFF), or `.txt` file. Scanned pages and photos are read with on-device OCR; nothing is uploaded.
+2. Review the findings table. Click a row to jump to it in the document; search the document with ⌘F or the magnifying glass in the header.
+3. Change types or uncheck anything that should stay visible. The **Todos** and per-category checkboxes (Nombres, Empresas, …) include or remove whole groups at once.
+4. Double-click a row (or right-click → Editar etiqueta…) to change its etiqueta everywhere. The **Nombres** button in the header switches names between `[NOMBRE 1]` and initials (`JCHL`).
+5. Copy the tagged text and paste it into another AI. The same person stays `[NOMBRE 1]` throughout, so you can still ask about that party without sending the real name.
 
 ## Build from source
 
-You need [Xcode](https://developer.apple.com/xcode/) 16 or later.
+You need [Xcode](https://developer.apple.com/xcode/) 26 or later.
 
 ```bash
 git clone https://github.com/drax10/local-redaction.git
@@ -55,5 +56,5 @@ xcodegen generate
 
 - App Sandbox; the app only reads files you choose.
 - Regex plus on-device Foundation Models (Apple Intelligence) when available, with NLTagger as fallback.
-- Scanned PDFs use Apple Vision OCR on the device.
+- Scanned PDFs and photos use Apple Vision OCR on the device: pages render at ~400 DPI, weak pages are retried on an enhanced copy and in other orientations, and photos are straightened to the page outline.
 - No network calls for extraction.

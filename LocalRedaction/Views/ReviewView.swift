@@ -18,6 +18,20 @@ struct ReviewView: View {
                 viewModel.process(url: url)
             }
         )
+        .sheet(item: editingCandidateBinding) { candidate in
+            PlaceholderEditSheet(candidate: candidate)
+                .environmentObject(viewModel)
+        }
+    }
+
+    private var editingCandidateBinding: Binding<RedactionCandidate?> {
+        Binding(
+            get: {
+                guard let id = viewModel.editingTagCandidateID else { return nil }
+                return viewModel.candidates.first { $0.id == id }
+            },
+            set: { viewModel.editingTagCandidateID = $0?.id }
+        )
     }
 
     private var previewPane: some View {
@@ -27,6 +41,9 @@ struct ReviewView: View {
                 text: viewModel.redactedPreview,
                 highlightNeedle: viewModel.focusedPreviewNeedle,
                 highlightPulse: viewModel.highlightPulse,
+                searchQuery: viewModel.documentSearch,
+                searchMatches: viewModel.searchMatches,
+                currentSearchMatch: viewModel.currentSearchMatch,
                 onSelectionChange: { snippet in
                     viewModel.selectedPreviewText = snippet
                 },
@@ -43,10 +60,9 @@ struct ReviewView: View {
 
     private var findingsPane: some View {
         VStack(spacing: 0) {
-            paneHeader(
-                "Datos detectados",
-                subtitle: "Cambia una etiqueta para usarla en todos los documentos."
-            )
+            if !viewModel.candidates.isEmpty {
+                selectionBar
+            }
 
             if viewModel.candidates.isEmpty {
                 ContentUnavailableView(
@@ -86,6 +102,13 @@ struct ReviewView: View {
                     .width(min: 140, ideal: 180, max: 240)
                 }
                 .tableStyle(.inset)
+                .contextMenu(forSelectionType: RedactionCandidate.ID.self) { ids in
+                    rowMenu(for: ids)
+                } primaryAction: { ids in
+                    if let id = ids.first {
+                        viewModel.editingTagCandidateID = id
+                    }
+                }
                 .onChange(of: viewModel.focusedCandidateID) { _, _ in
                     viewModel.pulsePreviewHighlight()
                 }
@@ -94,7 +117,79 @@ struct ReviewView: View {
         .frame(minHeight: 180)
     }
 
+    // MARK: Selection toggles
+
+    private var selectionBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                selectionToggle(type: nil, title: "Todos")
+                Divider().frame(height: 14)
+                ForEach(viewModel.presentTypes) { type in
+                    selectionToggle(type: type, title: type.pluralName)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private func selectionToggle(type: PIIType?, title: String) -> some View {
+        let counts = viewModel.count(of: type)
+        return Toggle(sources: viewModel.selectionSources(for: type), isOn: \.self) {
+            HStack(spacing: 4) {
+                if let type {
+                    Circle()
+                        .fill(type.badgeBackground)
+                        .frame(width: 7, height: 7)
+                }
+                Text(title)
+                    .fontWeight(type == nil ? .semibold : .regular)
+                Text("\(counts.selected)/\(counts.total)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .font(.callout)
+            .fixedSize()
+        }
+        .toggleStyle(.checkbox)
+        .help(type == nil
+              ? "Incluir o quitar todos los hallazgos"
+              : "Incluir o quitar todos los hallazgos de tipo \(type!.displayName.lowercased())")
+    }
+
+    @ViewBuilder
+    private func rowMenu(for ids: Set<RedactionCandidate.ID>) -> some View {
+        let rows = viewModel.candidates.filter { ids.contains($0.id) }
+        if rows.count == 1, let row = rows.first {
+            Button("Editar etiqueta…") {
+                viewModel.editingTagCandidateID = row.id
+            }
+            if viewModel.hasCustomPlaceholder(for: row) {
+                Button("Restablecer etiqueta") {
+                    viewModel.clearCustomPlaceholder(for: row)
+                }
+            }
+            Divider()
+        }
+        if !rows.isEmpty {
+            Button("Incluir") { viewModel.setSelected(true, ids: ids) }
+            Button("Quitar") { viewModel.setSelected(false, ids: ids) }
+        }
+    }
+
     private func paneHeader(_ title: String, subtitle: String? = nil) -> some View {
+        paneHeader(title, subtitle: subtitle) { EmptyView() }
+    }
+
+    private func paneHeader<Accessory: View>(
+        _ title: String,
+        subtitle: String? = nil,
+        @ViewBuilder accessory: () -> Accessory
+    ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
@@ -103,8 +198,10 @@ struct ReviewView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            accessory()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

@@ -14,7 +14,11 @@ final class AppViewModel: ObservableObject {
         }
     }
     @Published var originalText = ""
-    @Published private(set) var redactedPreview = ""
+    @Published private(set) var redactedPreview = "" {
+        didSet {
+            if redactedPreview != oldValue { updateSearchMatches() }
+        }
+    }
     @Published private(set) var tagsByID: [UUID: String] = [:]
     @Published var processingStatus = "Preparando…"
     @Published var processingProgress: Double = 0
@@ -33,6 +37,29 @@ final class AppViewModel: ObservableObject {
     @Published var inFlightFileName = ""
     @Published var duplicatePrompt: DuplicateScanPrompt?
     @Published var placeholderRules: [CustomPlaceholderRule] = []
+    @Published var nameTagStyle: NameTagStyle = NameTagStyle(
+        rawValue: UserDefaults.standard.string(forKey: NameTagStyle.defaultsKey) ?? ""
+    ) ?? .numbered {
+        didSet {
+            guard nameTagStyle != oldValue else { return }
+            UserDefaults.standard.set(nameTagStyle.rawValue, forKey: NameTagStyle.defaultsKey)
+            refreshRedactionOutput()
+        }
+    }
+    /// Text typed in the document search field above the preview.
+    @Published var documentSearch = "" {
+        didSet {
+            guard documentSearch != oldValue else { return }
+            currentSearchMatch = 0
+            updateSearchMatches()
+        }
+    }
+    @Published private(set) var searchMatches: [NSRange] = []
+    @Published var currentSearchMatch = 0
+    @Published var searchFocusRequest = 0
+    @Published var isSearchExpanded = false
+    /// Row whose etiqueta is being edited in the sheet.
+    @Published var editingTagCandidateID: RedactionCandidate.ID?
 
     var selectedCount: Int {
         candidates.filter(\.isSelected).count
@@ -88,6 +115,65 @@ final class AppViewModel: ObservableObject {
             return ""
         }
         return candidate.isSelected ? (tagsByID[candidate.id] ?? tag(for: candidate)) : candidate.originalText
+    }
+
+    // MARK: Document search
+
+    func focusDocumentSearch() {
+        isSearchExpanded = true
+        searchFocusRequest += 1
+    }
+
+    func closeDocumentSearch() {
+        documentSearch = ""
+        isSearchExpanded = false
+    }
+
+    var usesNameInitials: Bool {
+        get { nameTagStyle == .initials }
+        set { nameTagStyle = newValue ? .initials : .numbered }
+    }
+
+    func nextSearchMatch() {
+        guard !searchMatches.isEmpty else { return }
+        currentSearchMatch = (currentSearchMatch + 1) % searchMatches.count
+    }
+
+    func previousSearchMatch() {
+        guard !searchMatches.isEmpty else { return }
+        currentSearchMatch = (currentSearchMatch - 1 + searchMatches.count) % searchMatches.count
+    }
+
+    func clearDocumentSearch() {
+        documentSearch = ""
+    }
+
+    /// Case- and accent-insensitive, so "hernandez" finds "HERNÁNDEZ".
+    private func updateSearchMatches() {
+        let query = documentSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            if !searchMatches.isEmpty { searchMatches = [] }
+            return
+        }
+        let haystack = redactedPreview as NSString
+        var ranges: [NSRange] = []
+        var searchRange = NSRange(location: 0, length: haystack.length)
+        while searchRange.length > 0 {
+            let found = haystack.range(
+                of: query,
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                range: searchRange,
+                locale: Locale(identifier: "es_MX")
+            )
+            guard found.location != NSNotFound, found.length > 0 else { break }
+            ranges.append(found)
+            let next = found.location + found.length
+            searchRange = NSRange(location: next, length: haystack.length - next)
+        }
+        searchMatches = ranges
+        if currentSearchMatch >= ranges.count {
+            currentSearchMatch = max(0, ranges.count - 1)
+        }
     }
 
     func pulsePreviewHighlight() {
@@ -392,6 +478,19 @@ final class AppViewModel: ObservableObject {
         schedulePlaceholderPersist()
     }
 
+    /// Ready-made etiquetas offered in the edit sheet.
+    func suggestedTags(for candidate: RedactionCandidate) -> [String] {
+        var suggestions = [defaultNumberedTag(for: candidate)]
+        if candidate.type == .name {
+            if let initials = NameTagStyle.initials.initials(for: candidate.originalText) {
+                suggestions.append(initials)
+                suggestions.append("[\(initials)]")
+            }
+        }
+        var seen = Set<String>()
+        return suggestions.filter { seen.insert($0).inserted }
+    }
+
     func clearCustomPlaceholder(for candidate: RedactionCandidate) {
         let key = TextSpanLocator.normalized(candidate.originalText)
         let count = placeholderRules.count
@@ -412,11 +511,68 @@ final class AppViewModel: ObservableObject {
     }
 
     func selectAll(_ selected: Bool) {
-        candidates = candidates.map { candidate in
-            var updated = candidate
-            updated.isSelected = selected
-            return updated
+        setSelected(selected, type: nil)
+    }
+
+    /// Categories present in the current document, in a stable order.
+    var presentTypes: [PIIType] {
+        let present = Set(candidates.map(\.type))
+        return PIIType.allCases.filter { present.contains($0) }
+    }
+
+    func count(of type: PIIType?) -> (selected: Int, total: Int) {
+        var selected = 0
+        var total = 0
+        for candidate in candidates where type == nil || candidate.type == type {
+            total += 1
+            if candidate.isSelected { selected += 1 }
         }
+        return (selected, total)
+    }
+
+    /// Selects or clears every finding, or only those of one category.
+    /// Writes the array once so the preview is rebuilt a single time.
+    func setSelected(_ selected: Bool, type: PIIType?) {
+        var updated = candidates
+        var changed = false
+        for index in updated.indices where type == nil || updated[index].type == type {
+            if updated[index].isSelected != selected {
+                updated[index].isSelected = selected
+                changed = true
+            }
+        }
+        if changed {
+            candidates = updated
+        }
+    }
+
+    func setSelected(_ selected: Bool, ids: Set<RedactionCandidate.ID>) {
+        var updated = candidates
+        var changed = false
+        for index in updated.indices where ids.contains(updated[index].id) && updated[index].isSelected != selected {
+            updated[index].isSelected = selected
+            changed = true
+        }
+        if changed {
+            candidates = updated
+        }
+    }
+
+    /// Two bindings — "any selected" and "all selected" — so a SwiftUI
+    /// `Toggle(sources:)` shows a mixed (–) state when only some are included.
+    func selectionSources(for type: PIIType?) -> [Binding<Bool>] {
+        let any = Binding<Bool>(
+            get: { self.count(of: type).selected > 0 },
+            set: { self.setSelected($0, type: type) }
+        )
+        let all = Binding<Bool>(
+            get: {
+                let counts = self.count(of: type)
+                return counts.total > 0 && counts.selected == counts.total
+            },
+            set: { self.setSelected($0, type: type) }
+        )
+        return [any, all]
     }
 
     private func applyProgress(_ progress: Double, status: String, jobID: UUID? = nil) {
@@ -437,14 +593,22 @@ final class AppViewModel: ObservableObject {
         let key = TextSpanLocator.normalized(candidate.originalText)
         var without = placeholderLookup
         without.removeValue(forKey: key)
-        let tags = RedactionEngine.numberedTags(for: candidates, customPlaceholders: without)
+        let tags = RedactionEngine.numberedTags(
+            for: candidates,
+            customPlaceholders: without,
+            nameStyle: nameTagStyle
+        )
         return tags[candidate.id] ?? "[\(candidate.type.tagLabel) -]"
     }
 
     private func refreshRedactionOutput() {
         let token = "\(selectedDocumentID?.uuidString ?? sourceFileName)|\((originalText as NSString).length)"
         redactionIndex.synchronize(token: token, text: originalText, candidates: candidates)
-        tagsByID = RedactionEngine.numberedTags(for: candidates, customPlaceholders: placeholderLookup)
+        tagsByID = RedactionEngine.numberedTags(
+            for: candidates,
+            customPlaceholders: placeholderLookup,
+            nameStyle: nameTagStyle
+        )
         redactedPreview = redactionIndex.apply(
             text: originalText,
             tags: tagsByID,

@@ -8,17 +8,20 @@ enum DocumentExtractionError: LocalizedError {
     case unsupportedFileType(String)
     case unreadablePDF
     case unreadableWord
+    case unreadableImage
     case emptyDocument
     case readFailed
 
     var errorDescription: String? {
         switch self {
         case .unsupportedFileType(let ext):
-            return "No se admiten los archivos «\(ext)». Elige un PDF, Word (.doc o .docx) o un archivo .txt."
+            return "No se admiten los archivos «\(ext)». Elige un PDF, Word (.doc o .docx), una imagen escaneada (JPG, PNG, HEIC, TIFF) o un archivo .txt."
         case .unreadablePDF:
             return "No se pudo leer el texto de este PDF, ni siquiera con OCR en este Mac. Prueba con un escaneo más nítido."
         case .unreadableWord:
             return "No se pudo extraer el texto de este documento de Word. Puede estar dañado, protegido con contraseña o ser una versión no compatible."
+        case .unreadableImage:
+            return "No se pudo reconocer texto en esta imagen. Prueba con una foto más nítida, bien iluminada y de frente."
         case .emptyDocument:
             return "El documento parece estar vacío."
         case .readFailed:
@@ -28,10 +31,11 @@ enum DocumentExtractionError: LocalizedError {
 }
 
 enum DocumentTextExtractor {
-    static let allowedExtensions: Set<String> = ["pdf", "txt", "text", "doc", "docx"]
+    static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff"]
+    static let allowedExtensions: Set<String> = Set(["pdf", "txt", "text", "doc", "docx"]).union(imageExtensions)
 
     static var allowedContentTypes: [UTType] {
-        [.pdf, .plainText, .utf8PlainText, .wordDOCX, .wordDOC]
+        [.pdf, .plainText, .utf8PlainText, .wordDOCX, .wordDOC, .jpeg, .png, .heic, .tiff]
     }
 
     static func isSupported(url: URL) -> Bool {
@@ -74,6 +78,12 @@ enum DocumentTextExtractor {
                 text = try extractDOCX(at: url)
             case "doc":
                 text = try extractDOC(at: url)
+            case _ where imageExtensions.contains(ext):
+                await progress?(0.08, "Reconociendo texto (OCR)…")
+                text = try VisionOCRService.recognizeText(inImageAt: url)
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw DocumentExtractionError.unreadableImage
+                }
             default:
                 throw DocumentExtractionError.unsupportedFileType(ext.isEmpty ? "desconocido" : ext)
             }

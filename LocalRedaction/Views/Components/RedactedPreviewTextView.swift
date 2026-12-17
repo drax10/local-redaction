@@ -5,6 +5,9 @@ struct RedactedPreviewTextView: NSViewRepresentable {
     let text: String
     var highlightNeedle: String
     var highlightPulse: Int
+    var searchQuery: String = ""
+    var searchMatches: [NSRange] = []
+    var currentSearchMatch: Int = 0
     var onSelectionChange: (String) -> Void
     var onRedact: (String) -> Void
     var onOpenFile: (URL) -> Void = { _ in }
@@ -30,7 +33,7 @@ struct RedactedPreviewTextView: NSViewRepresentable {
         preview.isEditable = false
         preview.isSelectable = true
         preview.isRichText = false
-        preview.usesFindBar = true
+        preview.usesFindBar = false
         preview.layoutManager?.allowsNonContiguousLayout = true
         preview.textContainerInset = NSSize(width: 12, height: 12)
         preview.delegate = context.coordinator
@@ -68,14 +71,27 @@ struct RedactedPreviewTextView: NSViewRepresentable {
             scrollView.documentView?.scroll(origin)
         }
 
-        let shouldPulse = context.coordinator.lastHighlightPulse != highlightPulse
-        context.coordinator.lastHighlightPulse = highlightPulse
-        let needleChanged = context.coordinator.lastHighlightNeedle != highlightNeedle
-        context.coordinator.lastHighlightNeedle = highlightNeedle
-        if textChanged || needleChanged || shouldPulse {
-            textView.highlightOccurrences(
-                of: highlightNeedle,
-                pulse: shouldPulse && !highlightNeedle.isEmpty
+        let coordinator = context.coordinator
+        let shouldPulse = coordinator.lastHighlightPulse != highlightPulse
+        coordinator.lastHighlightPulse = highlightPulse
+        let needleChanged = coordinator.lastHighlightNeedle != highlightNeedle
+        coordinator.lastHighlightNeedle = highlightNeedle
+        let searchMoved = coordinator.lastSearchQuery != searchQuery
+            || coordinator.lastSearchIndex != currentSearchMatch
+        coordinator.lastSearchQuery = searchQuery
+        coordinator.lastSearchIndex = currentSearchMatch
+        let matchesChanged = coordinator.lastSearchMatches != searchMatches
+        coordinator.lastSearchMatches = searchMatches
+
+        if textChanged || needleChanged || shouldPulse || searchMoved || matchesChanged {
+            let current = searchMatches.indices.contains(currentSearchMatch)
+                ? searchMatches[currentSearchMatch] : nil
+            textView.applyHighlights(
+                focusNeedle: highlightNeedle,
+                pulseFocus: shouldPulse && !highlightNeedle.isEmpty,
+                searchMatches: searchMatches,
+                currentSearchMatch: current,
+                revealSearch: searchMoved
             )
         }
     }
@@ -86,6 +102,9 @@ struct RedactedPreviewTextView: NSViewRepresentable {
         var onOpenFile: (URL) -> Void
         var lastHighlightPulse = -1
         var lastHighlightNeedle = ""
+        var lastSearchQuery = ""
+        var lastSearchIndex = -1
+        var lastSearchMatches: [NSRange] = []
 
         init(
             onSelectionChange: @escaping (String) -> Void,
@@ -156,24 +175,48 @@ final class PreviewTextView: NSTextView {
         callout = nil
     }
 
-    func highlightOccurrences(of needle: String, pulse: Bool) {
+    /// Draws the focused table row's occurrences and the document search
+    /// matches. The current search match is drawn strongest.
+    func applyHighlights(
+        focusNeedle: String,
+        pulseFocus: Bool,
+        searchMatches: [NSRange],
+        currentSearchMatch: NSRange?,
+        revealSearch: Bool
+    ) {
         clearHighlights()
-        let trimmed = needle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let layoutManager else { return }
+        guard let layoutManager else { return }
+        let length = (string as NSString).length
+        func valid(_ range: NSRange) -> Bool { range.location + range.length <= length }
 
-        let ranges = TextSpanLocator.nsRanges(of: trimmed, in: string)
-        guard let first = ranges.first else { return }
-
-        let color = NSColor.findHighlightColor.withAlphaComponent(0.85)
-        for range in ranges {
-            layoutManager.addTemporaryAttribute(
-                .backgroundColor,
-                value: color,
-                forCharacterRange: range
-            )
+        let searchColor = NSColor.systemYellow.withAlphaComponent(0.35)
+        for range in searchMatches where valid(range) {
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: searchColor, forCharacterRange: range)
         }
 
-        if pulse {
+        let trimmed = focusNeedle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let focusRanges = trimmed.isEmpty ? [] : TextSpanLocator.nsRanges(of: trimmed, in: string)
+        let focusColor = NSColor.findHighlightColor.withAlphaComponent(0.85)
+        for range in focusRanges {
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: focusColor, forCharacterRange: range)
+        }
+
+        if let current = currentSearchMatch, valid(current) {
+            layoutManager.addTemporaryAttribute(
+                .backgroundColor,
+                value: NSColor.findHighlightColor,
+                forCharacterRange: current
+            )
+            if revealSearch {
+                scrollRangeToCenter(current)
+                DispatchQueue.main.async { [weak self] in
+                    self?.showFindIndicator(for: current)
+                }
+                return
+            }
+        }
+
+        if pulseFocus, let first = focusRanges.first {
             scrollRangeToCenter(first)
             DispatchQueue.main.async { [weak self] in
                 self?.showFindIndicator(for: first)

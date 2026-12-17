@@ -42,12 +42,23 @@ struct LocalRedactionApp: App {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(!viewModel.canCopyRedactedText)
 
+                Button("Buscar en el documento") {
+                    viewModel.focusDocumentSearch()
+                }
+                .keyboardShortcut("f")
+                .disabled(!viewModel.canCopyRedactedText)
+
                 Button("Redactar") {
                     viewModel.redactSelectedText()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!viewModel.canRedactSelection)
             }
+        }
+
+        Settings {
+            SettingsView()
+                .environmentObject(viewModel)
         }
     }
 }
