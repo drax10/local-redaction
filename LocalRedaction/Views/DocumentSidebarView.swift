@@ -8,6 +8,9 @@ struct DocumentSidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             searchField
+            if viewModel.isSidebarSelecting || viewModel.copyableSidebarSelection.count > 1 {
+                selectionBar
+            }
             Divider()
             documentList
         }
@@ -40,6 +43,23 @@ struct DocumentSidebarView: View {
     }
 
     private var searchField: some View {
+        HStack(spacing: 8) {
+            searchBox
+            Button(viewModel.isSidebarSelecting ? "Listo" : "Seleccionar") {
+                if viewModel.isSidebarSelecting {
+                    viewModel.endSidebarSelection()
+                } else {
+                    viewModel.beginSidebarSelection()
+                }
+            }
+            .controlSize(.small)
+            .disabled(viewModel.cachedDocuments.isEmpty && !viewModel.isSidebarSelecting)
+            .help(viewModel.isSidebarSelecting ? "Terminar la selección" : "Elegir varios documentos para copiar su texto")
+        }
+        .padding(10)
+    }
+
+    private var searchBox: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
@@ -60,7 +80,37 @@ struct DocumentSidebarView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .padding(10)
+    }
+
+    private var selectionBar: some View {
+        let count = viewModel.copyableSidebarSelection.count
+        return HStack(spacing: 8) {
+            if viewModel.isSidebarSelecting {
+                Button(viewModel.allSidebarDocumentsSelected ? "Ninguno" : "Todos") {
+                    viewModel.toggleSelectAllSidebarDocuments()
+                }
+                .buttonStyle(.link)
+                .font(.callout)
+            }
+            Text(count == 1 ? "1 seleccionado" : "\(count) seleccionados")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button {
+                Task { await viewModel.copySelectedDocuments() }
+            } label: {
+                Label(
+                    viewModel.didCopySelection ? "Copiado" : "Copiar texto",
+                    systemImage: viewModel.didCopySelection ? "checkmark" : "doc.on.clipboard"
+                )
+            }
+            .controlSize(.small)
+            .disabled(count == 0)
+            .help("Copiar el texto tachado de los \(count) documentos seleccionados")
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder
@@ -75,6 +125,35 @@ struct DocumentSidebarView: View {
         } else if viewModel.filteredDocuments.isEmpty {
             ContentUnavailableView.search(text: viewModel.sidebarSearch)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if viewModel.isSidebarSelecting {
+            List {
+                ForEach(viewModel.filteredDocuments) { document in
+                    let isProcessing = viewModel.isProcessingDocument(document.id)
+                    HStack(spacing: 8) {
+                        Image(systemName: viewModel.sidebarSelection.contains(document.id)
+                              ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(viewModel.sidebarSelection.contains(document.id)
+                                             ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            .opacity(isProcessing ? 0.3 : 1)
+                        DocumentSidebarRow(
+                            document: document,
+                            isProcessing: isProcessing,
+                            progress: viewModel.processingProgress,
+                            status: viewModel.processingStatus
+                        )
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        viewModel.toggleSidebarSelection(document.id)
+                    }
+                    .accessibilityAddTraits(viewModel.sidebarSelection.contains(document.id) ? .isSelected : [])
+                    .accessibilityAction {
+                        viewModel.toggleSidebarSelection(document.id)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
         } else {
             List(selection: selectionBinding) {
                 ForEach(viewModel.filteredDocuments) { document in
@@ -91,6 +170,13 @@ struct DocumentSidebarView: View {
                                 viewModel.cancelProcessing()
                             }
                         } else {
+                            if viewModel.copyableSidebarSelection.count > 1,
+                               viewModel.sidebarSelection.contains(document.id) {
+                                Button("Copiar texto de \(viewModel.copyableSidebarSelection.count) documentos") {
+                                    Task { await viewModel.copySelectedDocuments() }
+                                }
+                                Divider()
+                            }
                             Button("Eliminar…", role: .destructive) {
                                 documentPendingDeletion = document
                             }
@@ -102,10 +188,15 @@ struct DocumentSidebarView: View {
         }
     }
 
-    private var selectionBinding: Binding<UUID?> {
+    private var selectionBinding: Binding<Set<UUID>> {
         Binding(
-            get: { viewModel.selectedDocumentID },
-            set: { viewModel.selectCachedDocument(id: $0) }
+            get: { viewModel.sidebarSelection },
+            set: { newSelection in
+                viewModel.sidebarSelection = newSelection
+                if newSelection.count == 1, let id = newSelection.first {
+                    viewModel.selectCachedDocument(id: id)
+                }
+            }
         )
     }
 

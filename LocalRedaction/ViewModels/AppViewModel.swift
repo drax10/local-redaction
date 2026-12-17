@@ -30,7 +30,27 @@ final class AppViewModel: ObservableObject {
     @Published var focusedCandidateID: RedactionCandidate.ID?
     @Published var highlightPulse = 0
     @Published var cachedDocuments: [CachedDocumentSummary] = []
-    @Published var selectedDocumentID: CachedDocumentSummary.ID?
+    @Published var selectedDocumentID: CachedDocumentSummary.ID? {
+        didSet {
+            guard selectedDocumentID != oldValue else { return }
+            if let selectedDocumentID {
+                if !sidebarSelection.contains(selectedDocumentID) {
+                    sidebarSelection = [selectedDocumentID]
+                }
+            } else {
+                sidebarSelection = []
+            }
+        }
+    }
+    /// Rows highlighted in the sidebar (⌘-click / ⇧-click for several).
+    @Published var sidebarSelection: Set<CachedDocumentSummary.ID> = [] {
+        didSet {
+            if sidebarSelection != oldValue { didCopySelection = false }
+        }
+    }
+    @Published var didCopySelection = false
+    /// Click-only multi-select: rows show checkboxes and a click toggles them.
+    @Published var isSidebarSelecting = false
     @Published var sidebarSearch = ""
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     @Published var inFlightID: UUID?
@@ -504,6 +524,87 @@ final class AppViewModel: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(redactedPreview, forType: .string)
         didCopy = true
+    }
+
+    /// Selected sidebar documents that can be copied, in sidebar order.
+    var copyableSidebarSelection: [CachedDocumentSummary] {
+        cachedDocuments.filter { sidebarSelection.contains($0.id) && $0.id != inFlightID }
+    }
+
+    func beginSidebarSelection() {
+        sidebarSelection = []
+        isSidebarSelecting = true
+    }
+
+    func endSidebarSelection() {
+        isSidebarSelecting = false
+        sidebarSelection = selectedDocumentID.map { [$0] } ?? []
+    }
+
+    func toggleSidebarSelection(_ id: UUID) {
+        guard id != inFlightID else { return }
+        if sidebarSelection.contains(id) {
+            sidebarSelection.remove(id)
+        } else {
+            sidebarSelection.insert(id)
+        }
+    }
+
+    /// Whether every copyable document in the (filtered) sidebar is checked.
+    var allSidebarDocumentsSelected: Bool {
+        let ids = filteredDocuments.map(\.id).filter { $0 != inFlightID }
+        return !ids.isEmpty && ids.allSatisfy(sidebarSelection.contains)
+    }
+
+    func toggleSelectAllSidebarDocuments() {
+        let ids = filteredDocuments.map(\.id).filter { $0 != inFlightID }
+        if allSidebarDocumentsSelected {
+            sidebarSelection.subtract(ids)
+        } else {
+            sidebarSelection.formUnion(ids)
+        }
+    }
+
+    /// Copies the redacted text of every selected sidebar document at once.
+    func copySelectedDocuments() async {
+        let documents = copyableSidebarSelection
+        guard !documents.isEmpty else { return }
+        let lookup = placeholderLookup
+        let style = nameTagStyle
+        var sections: [String] = []
+        for document in documents {
+            let text: String
+            if document.id == selectedDocumentID, state == .reviewing || state == .completed {
+                text = redactedPreview
+            } else {
+                guard let record = await cacheStore.loadRecord(id: document.id) else { continue }
+                text = Self.redactedText(for: record, customPlaceholders: lookup, nameStyle: style)
+            }
+            sections.append("# \(document.fileName)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        guard !sections.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(sections.joined(separator: "\n\n\n"), forType: .string)
+        didCopySelection = true
+    }
+
+    private static func redactedText(
+        for record: CachedDocumentRecord,
+        customPlaceholders: [String: String],
+        nameStyle: NameTagStyle
+    ) -> String {
+        var index = RedactionIndex()
+        index.synchronize(token: record.summary.id.uuidString, text: record.originalText, candidates: record.candidates)
+        let tags = RedactionEngine.numberedTags(
+            for: record.candidates,
+            customPlaceholders: customPlaceholders,
+            nameStyle: nameStyle
+        )
+        return index.apply(
+            text: record.originalText,
+            tags: tags,
+            selectedIDs: Set(record.candidates.filter(\.isSelected).map(\.id))
+        )
     }
 
     func startOver() {

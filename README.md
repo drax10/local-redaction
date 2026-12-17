@@ -34,6 +34,7 @@ Building from source on the same Mac (below) also avoids the warning, because Ga
 3. Change types or uncheck anything that should stay visible. The **Todos** and per-category checkboxes (Nombres, Empresas, …) include or remove whole groups at once.
 4. Double-click a row (or right-click → Editar etiqueta…) to change its etiqueta everywhere. The **Nombres** button in the header switches names between `[NOMBRE 1]` and initials (`JCHL`).
 5. Copy the tagged text and paste it into another AI. The same person stays `[NOMBRE 1]` throughout, so you can still ask about that party without sending the real name.
+6. To copy several documents at once, click **Seleccionar** in the sidebar, check the documents (or ⌘-click them), then click **Copiar texto**. Each document's tagged text comes under a `# file name` heading.
 
 ## Build from source
 
